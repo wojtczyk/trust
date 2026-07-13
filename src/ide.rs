@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::{editor::Editor, project::ProjectEntry};
 
 const COMPLETION_LIMIT: usize = 24;
+const MAX_LSP_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct CompletionCandidate {
@@ -526,10 +527,7 @@ impl LanguageClient {
     }
 }
 
-fn language_server_exit_error(
-    status: ExitStatus,
-    stderr: &Arc<Mutex<String>>,
-) -> io::Error {
+fn language_server_exit_error(status: ExitStatus, stderr: &Arc<Mutex<String>>) -> io::Error {
     let stderr = stderr
         .lock()
         .ok()
@@ -683,6 +681,12 @@ fn read_lsp_message(reader: &mut impl BufRead) -> io::Result<Option<String>> {
             "missing LSP content length",
         ));
     };
+    if content_length > MAX_LSP_MESSAGE_SIZE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "LSP message exceeds the 16 MiB size limit",
+        ));
+    }
 
     let mut payload = vec![0; content_length];
     reader.read_exact(&mut payload)?;
@@ -709,14 +713,21 @@ fn path_to_uri(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{io::Cursor, path::Path};
 
     use serde_json::json;
 
     use super::{
-        CompletionEngine, CompletionKind, fallback_items, initialize_params,
-        strip_snippet_placeholders,
+        CompletionEngine, CompletionKind, MAX_LSP_MESSAGE_SIZE, fallback_items, initialize_params,
+        read_lsp_message, strip_snippet_placeholders,
     };
+
+    #[test]
+    fn rejects_oversized_lsp_messages_before_allocating_payload() {
+        let input = format!("Content-Length: {}\r\n\r\n", MAX_LSP_MESSAGE_SIZE + 1);
+        let error = read_lsp_message(&mut Cursor::new(input)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn strips_lsp_snippet_placeholders() {
